@@ -395,6 +395,41 @@ function gws_handle_print_quote(WP_REST_Request $req) {
     exit;
 }
 
+// Test tools routing: rep -> regional VP (data in inc/data/sales-team-emails.php)
+// Returns ['to' => [[email, name], ...], 'is_vp' => bool]
+// ---------------------------------------------------------------
+function gws_resolve_test_tools_recipients($sales_email) {
+    static $cfg = null;
+    if ($cfg === null) {
+        $cfg = require get_template_directory() . '/inc/data/sales-team-emails.php';
+        $norm = function ($list) {
+            return array_map(function ($e) { return strtolower(trim($e)); }, $list);
+        };
+        $cfg['reps']['east']      = $norm($cfg['reps']['east']);
+        $cfg['reps']['west']      = $norm($cfg['reps']['west']);
+        $cfg['national_accounts'] = $norm($cfg['national_accounts']);
+    }
+
+    $email = strtolower(trim($sales_email));
+    $east  = $cfg['vps']['east'];
+    $west  = $cfg['vps']['west'];
+    $is_vp = ($email === strtolower($east['email']) || $email === strtolower($west['email']));
+
+    if (in_array($email, $cfg['national_accounts'], true)) {
+        $to = [$east, $west];
+    } elseif (in_array($email, $cfg['reps']['east'], true)) {
+        $to = [$east];
+    } elseif (in_array($email, $cfg['reps']['west'], true)) {
+        $to = [$west];
+    } elseif ($is_vp) {
+        $to = [$cfg['general_inbox']];
+    } else {
+        $to = [$cfg['fallback']];
+    }
+
+    return ['to' => $to, 'is_vp' => $is_vp];
+}
+
 // ---------------------------------------------------------------
 // Handler: Send quote via email (SendGrid)
 // ---------------------------------------------------------------
@@ -476,10 +511,10 @@ function gws_handle_send_quote(WP_REST_Request $req) {
         // === TEST TOOLS REQUEST (no PDF, goes to sales team) ===
         
         $subject = "New Test Tools Request from {$name} - {$quote_id}";
-        // Determine if sales rep is a VP for routing purposes
-        $east_vp = 'justin.verburg@gwstoolgroup.com';
-        $west_vp = 'greg.gundrum@gwstoolgroup.com';
-        $is_vp_request = (strtolower($sales_email) === strtolower($east_vp) || strtolower($sales_email) === strtolower($west_vp));
+        // Recipients come from inc/data/sales-team-emails.php
+        $routing       = gws_resolve_test_tools_recipients($sales_email);
+        $to_vp         = $routing['to'];
+        $is_vp_request = $routing['is_vp'];
         $body = '<html>
         <head>
         <style>
@@ -505,33 +540,6 @@ function gws_handle_send_quote(WP_REST_Request $req) {
         <p style="font-size:12px; color:#999;">GWS Tool Group | (877) 497-8665 | sales@gwstoolgroup.com | gwstoolgroup.com</p>
         </body>
         </html>';
-
-        // For test tools requests, we want emails routed first to sales VPs for approval then to sales@ once approved.
-        $east_region_emails = ['amie.greene@gwstoolgroup.com','scott.cross@gwstoolgroup.com', 'travis@gwstoolgroup.com', 'brian.mroz@gwstoolgroup.com','alex.meerovich@gwstoolgroup.com','cody.vancamp@gwstoolgroup.com','justin.phelps@gwstoolgroup.com','mike.littlejohn@gwstoolgroup.com','robert.redden@gwstoolgroup.com','lawrence.stenger@gwstoolgroup.com', 'dan@durrie.com', 'jason.a.davis@gwstoolgroup.com'];
-        $west_region_emails = ['taylor.smale@gwstoolgroup.com','kent.carlsen@gwstoolgroup.com','brian.villa@gwstoolgroup.com','philip.fossee@gwstoolgroup.com','cesar.vazquez@gwstoolgroup.com','modesto.morales_c@gwstoolgroup.com','jarrett.stair@gwstoolgroup.com','jacob.furnace@gwstoolgroup.com','ricardo.corral@gwstoolgroup.com','phil.saltness@gwstoolgroup.com','jim.fite@gwstoolgroup.com','thad.riesenbeck@gwstoolgroup.com'];
-
-        // National accounts reps aren't tied to a region, so send to both VPs
-        $national_accounts_emails = ['ryan.morin@gwstoolgroup.com','shea.gibson@gwstoolgroup.com'];
-
-        // Determine recipient based on sales person's region
-        if (in_array(strtolower($sales_email), $national_accounts_emails)) {
-            $to_vp = [
-                ['email' => $east_vp, 'name' => 'Justin Verburg'],
-                ['email' => $west_vp, 'name' => 'Greg Gundrum'],
-            ];
-        } elseif (in_array(strtolower($sales_email), $east_region_emails)) {
-            $to_vp = [['email' => 'justin.verburg@gwstoolgroup.com', 'name' => 'Justin Verburg']];
-            // $to_vp = [['email' => 'billy.roberts@gwstoolgroup.com', 'name' => 'Billy Roberts']]; // testing
-        } elseif (in_array(strtolower($sales_email), $west_region_emails)) {
-            $to_vp = [['email' => 'greg.gundrum@gwstoolgroup.com', 'name' => 'Greg Gundrum']];
-            // $to_vp = [['email' => 'billy.roberts@gwstoolgroup.com', 'name' => 'Billy Roberts']]; // testing
-        } elseif (strtolower($sales_email) === strtolower($east_vp) || strtolower($sales_email) === strtolower($west_vp)) {
-            // If the sales rep is actually a VP, send to generic sales email for approval to avoid sending to themselves
-            $to_vp = [['email' => 'sales@gwstoolgroup.com', 'name' => 'GWS Tool Group']];
-        } else {
-            // If sales rep's email isn't recognized, default to sending to Billy for manual routing
-            $to_vp = [['email' => 'billy.roberts@gwstoolgroup.com', 'name' => 'Billy Roberts']];
-        }
 
         $test_tools_personalization = [
             'to'      => $to_vp,
