@@ -1,0 +1,23 @@
+{% extends "base.twig" %}
+
+{% block content %}
+<div class="gws-ts content-wrapper" style="padding-top:100px">
+  <h1 class="gws-ts-h1">Milling Tool Search</h1>
+  <form id="gws-ts-form" class="gws-ts-form" role="search">
+    <input id="gws-ts-q" type="search" autocomplete="off" placeholder="Try: 1/4 ball nose 2 flute AlTiN, or a part number" aria-label="Search milling tools">
+    <button type="submit">Search</button>
+  </form>
+  <p id="gws-ts-site" class="gws-ts-site" hidden>Looking for brochures, articles or other pages? <a id="gws-ts-site-link" href="#">Search site content</a></p>
+  <div id="gws-ts-chips" class="gws-ts-chips"></div>
+  <div class="gws-ts-layout">
+    <button type="button" id="gws-ts-toggle" class="gws-ts-toggle" aria-expanded="false" aria-controls="gws-ts-facets">Filters</button>
+    <aside id="gws-ts-facets" class="gws-ts-facets" aria-label="Filters"></aside>
+    <section class="gws-ts-main">
+      <div id="gws-ts-stats" class="gws-ts-stats" aria-live="polite"></div>
+      <div id="gws-ts-hits" class="gws-ts-hits"></div>
+      <nav id="gws-ts-pages" class="gws-ts-pages" aria-label="Pagination"></nav>
+    </section>
+  </div>
+  <noscript><p>This search needs JavaScript.</p></noscript>
+</div>
+{% endblock %}
