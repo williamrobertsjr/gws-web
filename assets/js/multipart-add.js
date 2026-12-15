@@ -40,6 +40,23 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // Send a small failure report to the server (no personal data) so failures
+  // show up in the origin log even when the user can't capture them. cf-ray lets
+  // the request be found in Cloudflare; cf-mitigated=challenge means Cloudflare
+  // answered with a security challenge instead of WordPress.
+  function reportFailure(info) {
+    try {
+      const body = new URLSearchParams({ action: "gws_log_client_error", ...info });
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon(AJAX_URL, body);
+      } else {
+        fetch(AJAX_URL, { method: "POST", body, keepalive: true, credentials: "same-origin" });
+      }
+    } catch (_) {
+      // reporting must never break the page
+    }
+  }
+
   // POST to admin-ajax and parse JSON. On any failure the thrown error carries
   // `.status` (HTTP status, 0 for a network failure) and `.kind`, and the
   // console gets the status, content type and the start of the body. A non-JSON
@@ -56,6 +73,7 @@ document.addEventListener("DOMContentLoaded", () => {
       });
     } catch (err) {
       console.error(`[${params.action}] network error`, err);
+      reportFailure({ for: params.action, status: 0, kind: "network" });
       const e = new Error("Network error");
       e.status = 0;
       e.kind = "network";
@@ -76,9 +94,22 @@ document.addEventListener("DOMContentLoaded", () => {
         `[${params.action}] HTTP ${res.status} ${res.headers.get("content-type") || ""} ` +
           `${data === null ? "(non-JSON response)" : ""} ${snippet}`
       );
+      const mitigated = res.headers.get("cf-mitigated") || "";
+      const isChallenge =
+        mitigated === "challenge" || /just a moment|challenge-platform|cf-chl/i.test(text.slice(0, 5000));
+      const kind = isChallenge ? "challenge" : data === null ? "non-json" : "http";
+      reportFailure({
+        for: params.action,
+        status: res.status,
+        kind,
+        ctype: res.headers.get("content-type") || "",
+        ray: res.headers.get("cf-ray") || "",
+        mitigated,
+        snippet,
+      });
       const e = new Error(data === null ? "Non-JSON response" : "Bad response");
       e.status = res.status;
-      e.kind = data === null ? "non-json" : "http";
+      e.kind = kind;
       e.data = data;
       throw e;
     }
@@ -87,6 +118,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function errorMessage(prefix, err) {
+    if (err && err.kind === "challenge") return `${prefix}: a security check interrupted the request. Refresh the page and try again.`;
     if (err && err.kind === "network") return `${prefix} (network error). Check your connection and try again.`;
     if (err && err.status) return `${prefix} (HTTP ${err.status}). Try again.`;
     return `${prefix}. Try again.`;

@@ -136,3 +136,39 @@ function gws_clear_cart() {
     WC()->cart->empty_cart();
     wp_send_json_success('Cart cleared');
 }
+
+
+/**
+ * Client-side failure report from multipart-add.js. Lets us see, in the PHP
+ * error log, Rapid Quote add/clear failures that never reached WordPress (for
+ * example a Cloudflare challenge page). Logs only status/kind/ray/snippet, no
+ * IP or user data. Capped per visitor so it can't be used to flood the log.
+ */
+add_action('wp_ajax_gws_log_client_error', 'gws_log_client_error');
+add_action('wp_ajax_nopriv_gws_log_client_error', 'gws_log_client_error');
+
+function gws_log_client_error() {
+    $bucket = 'gws_cle_' . md5(($_SERVER['REMOTE_ADDR'] ?? '') . ($_SERVER['HTTP_USER_AGENT'] ?? ''));
+    $count  = (int) get_transient($bucket);
+    if ($count >= 20) {
+        wp_send_json_success();
+    }
+    set_transient($bucket, $count + 1, HOUR_IN_SECONDS);
+
+    $field = function ($key, $max) {
+        return substr(sanitize_text_field(wp_unslash($_POST[$key] ?? '')), 0, $max);
+    };
+
+    error_log('gws_client_error ' . wp_json_encode([
+        'for'       => $field('for', 40),
+        'status'    => $field('status', 6),
+        'kind'      => $field('kind', 20),
+        'ctype'     => $field('ctype', 80),
+        'ray'       => $field('ray', 40),
+        'mitigated' => $field('mitigated', 20),
+        'snippet'   => $field('snippet', 200),
+        'ua'        => substr(sanitize_text_field($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 120),
+    ]));
+
+    wp_send_json_success();
+}
