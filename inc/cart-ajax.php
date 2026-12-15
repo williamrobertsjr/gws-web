@@ -11,8 +11,19 @@ add_action('wp_ajax_update_cart_item', 'ajax_update_cart_item');
 add_action('wp_ajax_nopriv_update_cart_item', 'ajax_update_cart_item');
 
 function ajax_update_cart_item() {
-    $key = sanitize_text_field($_POST['cart_item_key']);
-    $quantity = max(0, intval($_POST['quantity']));
+    $key = isset($_POST['cart_item_key']) ? sanitize_text_field(wp_unslash($_POST['cart_item_key'])) : '';
+    $quantity = max(0, intval($_POST['quantity'] ?? 0));
+
+    // The cart page can be stale (cached HTML, another tab, expired session), so
+    // the key may no longer exist. WC_Cart::set_quantity() would then create a
+    // half-built cart line with no product, and the totals calculation fatals
+    // with "get_tax_class() on null" (HTTP 500). Tell the page to reload instead.
+    if ($key === '' || !WC()->cart->get_cart_item($key)) {
+        wp_send_json_error([
+            'message' => 'Your quote has changed. Reloading it.',
+            'stale'   => true,
+        ], 409);
+    }
 
     if ($quantity === 0) {
         WC()->cart->remove_cart_item($key);
