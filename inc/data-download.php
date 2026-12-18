@@ -19,6 +19,25 @@ define('GWS_PRICE_PERIOD', 'jun_2026');
 define('GWS_PRICE_PERIOD_EFFECTIVE_DATE', '06/01/2026');
 
 /**
+ * Price periods that can be downloaded from the dashboard. GWS_PRICE_PERIOD stays
+ * the live period (cart, pricing page); later periods are downloadable ahead of
+ * their effective date. When a period goes live, bump GWS_PRICE_PERIOD and
+ * GWS_PRICE_PERIOD_EFFECTIVE_DATE and adjust the labels here.
+ */
+function gws_dd_periods() {
+    return [
+        GWS_PRICE_PERIOD => ['key' => GWS_PRICE_PERIOD, 'label' => 'Current',  'effective' => GWS_PRICE_PERIOD_EFFECTIVE_DATE],
+        'feb_27'         => ['key' => 'feb_27',         'label' => 'Upcoming', 'effective' => '02/01/2027'],
+    ];
+}
+
+/** Whitelist a requested period key; anything unknown falls back to the live period. */
+function gws_dd_sanitize_period($period) {
+    $periods = gws_dd_periods();
+    return (is_string($period) && isset($periods[$period])) ? $period : GWS_PRICE_PERIOD;
+}
+
+/**
  * Real "last updated" timestamp for the active price table, maintained by DB
  * triggers on master_price_data_{period} (see gws_data_table_updates) that fire
  * on any insert/update/delete — including edits made directly in MySQL Workbench,
@@ -44,8 +63,7 @@ function gws_dd_get_last_updated() {
  * view — show list price only". Percentages verified against the rate switch in
  * gws_calculate_discounted_price() (inc/discounts.php).
  */
-function gws_dd_tier_view_map() {
-    $period = GWS_PRICE_PERIOD;
+function gws_dd_tier_view_map($period = GWS_PRICE_PERIOD) {
     return [
         't1'         => "discount_55_{$period}",
         't2'         => "discount_52_5_{$period}",
@@ -146,12 +164,12 @@ function gws_dd_sortable_columns() {
  * Shared query builder for both the DataTables feed and the XLSX export.
  * $limit = null means "no limit" (used for export).
  */
-function gws_dd_query($tier, $search, $order_col, $order_dir, $limit = null, $offset = 0) {
+function gws_dd_query($tier, $search, $order_col, $order_dir, $limit = null, $offset = 0, $period = GWS_PRICE_PERIOD) {
     global $wpdb;
 
-    $map    = gws_dd_tier_view_map();
+    $period = gws_dd_sanitize_period($period);
+    $map    = gws_dd_tier_view_map($period);
     $view   = $map[$tier] ?? null;
-    $period = GWS_PRICE_PERIOD;
 
     // Views/tables define their passthrough columns in UPPERCASE and their computed
     // columns in lowercase (see SHOW CREATE VIEW) — MySQL returns result columns
@@ -291,16 +309,17 @@ function gws_dd_export_dir() {
  * by guessing a URL under uploads/ — downloads must go through the handler.
  * Returns [path, prefix]; prefix is shared by all versions of this tier's file.
  */
-function gws_dd_export_path($tier) {
-    $stamp  = (string) gws_dd_get_last_updated_raw();
-    $prefix = 'prices-' . sanitize_file_name($tier) . '-' . substr(hash_hmac('sha256', $tier, wp_salt('auth')), 0, 16);
-    $key    = substr(md5(GWS_PRICE_PERIOD . '|' . $stamp . '|' . wp_json_encode(gws_series_discount_overrides())), 0, 12);
+function gws_dd_export_path($tier, $period = GWS_PRICE_PERIOD) {
+    $period = gws_dd_sanitize_period($period);
+    $stamp  = (string) gws_dd_get_last_updated_raw($period);
+    $prefix = 'prices-' . sanitize_file_name($period) . '-' . sanitize_file_name($tier) . '-' . substr(hash_hmac('sha256', $period . '|' . $tier, wp_salt('auth')), 0, 16);
+    $key    = substr(md5($period . '|' . $stamp . '|' . wp_json_encode(gws_series_discount_overrides())), 0, 12);
     return [gws_dd_export_dir() . "/{$prefix}-{$key}.xlsx", $prefix];
 }
 
-function gws_dd_get_last_updated_raw() {
+function gws_dd_get_last_updated_raw($period = GWS_PRICE_PERIOD) {
     global $wpdb;
-    $table = 'master_price_data_' . GWS_PRICE_PERIOD;
+    $table = 'master_price_data_' . gws_dd_sanitize_period($period);
 
     // Tracking table + triggers may not exist in every environment (production
     // doesn't have them yet) — probe quietly instead of logging a DB error.
@@ -323,7 +342,7 @@ function gws_dd_get_last_updated_raw() {
  * Write the tier's workbook to $path, fetching rows in chunks so neither the
  * result set nor the writer holds the whole catalog in memory.
  */
-function gws_dd_write_export($tier, $search, $path) {
+function gws_dd_write_export($tier, $search, $path, $period = GWS_PRICE_PERIOD) {
     $options = new \OpenSpout\Writer\XLSX\Options();
     // Part, Series, Tool Type, Family, Brand, Description
     foreach ([12, 10, 12, 20, 14, 45] as $i => $w) {
@@ -345,7 +364,7 @@ function gws_dd_write_export($tier, $search, $path) {
     $chunk  = 2000;
     $offset = 0;
     do {
-        [$rows,] = gws_dd_query($tier, $search, 'part', 'asc', $chunk, $offset);
+        [$rows,] = gws_dd_query($tier, $search, 'part', 'asc', $chunk, $offset, $period);
 
         foreach ($rows as $row) {
             $is_call_for_price = $row->list_price === null || (float) $row->list_price <= 0;
@@ -383,13 +402,13 @@ function gws_dd_write_export($tier, $search, $path) {
  * changed since the last build. Builds to a temp file and renames, so a
  * concurrent download never serves a half-written workbook.
  */
-function gws_dd_ensure_export($tier) {
-    [$path, $prefix] = gws_dd_export_path($tier);
+function gws_dd_ensure_export($tier, $period = GWS_PRICE_PERIOD) {
+    [$path, $prefix] = gws_dd_export_path($tier, $period);
     if (is_file($path)) return $path;
 
     @set_time_limit(300);
     $tmp = $path . '.' . wp_generate_password(8, false) . '.tmp';
-    gws_dd_write_export($tier, '', $tmp);
+    gws_dd_write_export($tier, '', $tmp, $period);
     rename($tmp, $path);
 
     // Drop superseded versions of this tier's file.
@@ -399,10 +418,10 @@ function gws_dd_ensure_export($tier) {
     return $path;
 }
 
-function gws_dd_send_file($path, $tier) {
+function gws_dd_send_file($path, $tier, $period = GWS_PRICE_PERIOD) {
     nocache_headers();
     header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    header('Content-Disposition: attachment; filename="gws-parts-pricing-' . sanitize_file_name($tier) . '-' . date('Y-m-d') . '.xlsx"');
+    header('Content-Disposition: attachment; filename="gws-parts-pricing-' . sanitize_file_name($tier) . '-' . sanitize_file_name($period) . '-' . date('Y-m-d') . '.xlsx"');
     header('Content-Length: ' . filesize($path));
     while (ob_get_level()) ob_end_clean();
     readfile($path);
@@ -422,16 +441,17 @@ function gws_dd_handle_price_export() {
 
     $tier   = gws_dd_resolve_tier_for_export();
     $search = isset($_GET['search']) ? sanitize_text_field($_GET['search']) : '';
+    $period = gws_dd_sanitize_period(isset($_GET['period']) ? sanitize_text_field($_GET['period']) : '');
 
     if ($search === '') {
-        gws_dd_send_file(gws_dd_ensure_export($tier), $tier);
+        gws_dd_send_file(gws_dd_ensure_export($tier, $period), $tier, $period);
         exit;
     }
 
     // Filtered exports aren't cached (unbounded set of search terms).
     $tmp = wp_tempnam('gws-export');
-    gws_dd_write_export($tier, $search, $tmp);
-    gws_dd_send_file($tmp, $tier);
+    gws_dd_write_export($tier, $search, $tmp, $period);
+    gws_dd_send_file($tmp, $tier, $period);
     @unlink($tmp);
     exit;
 }
@@ -443,10 +463,12 @@ function gws_dd_handle_price_export() {
  */
 if (defined('WP_CLI') && WP_CLI) {
     WP_CLI::add_command('gws price-export warm', function () {
-        foreach (array_keys(gws_dd_tier_view_map()) as $tier) {
-            $t = microtime(true);
-            gws_dd_ensure_export($tier);
-            WP_CLI::log(sprintf('%-12s ok (%.1fs)', $tier, microtime(true) - $t));
+        foreach (array_keys(gws_dd_periods()) as $period) {
+            foreach (array_keys(gws_dd_tier_view_map($period)) as $tier) {
+                $t = microtime(true);
+                gws_dd_ensure_export($tier, $period);
+                WP_CLI::log(sprintf('%-8s %-12s ok (%.1fs)', $period, $tier, microtime(true) - $t));
+            }
         }
         WP_CLI::success('Price exports are current.');
     });
