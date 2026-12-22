@@ -54,10 +54,11 @@ function gws_bulk_add_to_cart() {
     global $wpdb;
     $placeholders = implode(',', array_fill(0, count($normalizedSkus), '%s'));
     $query = "
-        SELECT meta_value AS sku, post_id
-        FROM {$wpdb->postmeta}
-        WHERE meta_key = '_sku'
-        AND REPLACE(REPLACE(UPPER(meta_value), '-', ''), ' ', '') IN ($placeholders)
+        SELECT pm.meta_value AS sku, pm.post_id
+        FROM {$wpdb->postmeta} pm
+        JOIN {$wpdb->posts} p ON p.ID = pm.post_id AND p.post_type = 'product' AND p.post_status = 'publish'
+        WHERE pm.meta_key = '_sku'
+        AND REPLACE(REPLACE(UPPER(pm.meta_value), '-', ''), ' ', '') IN ($placeholders)
     ";
     $prepared = $wpdb->prepare($query, $normalizedSkus);
     $results = $wpdb->get_results($prepared);
@@ -73,8 +74,12 @@ function gws_bulk_add_to_cart() {
     foreach ($skus as $sku) {
         $normalized = gws_normalize_part_number($sku);
         if (isset($sku_map[$normalized])) {
-            WC()->cart->add_to_cart($sku_map[$normalized]['post_id'], 1);
-            $added[] = $sku_map[$normalized]['sku'];
+            // Only report it as added if WooCommerce actually accepted it.
+            if (WC()->cart->add_to_cart($sku_map[$normalized]['post_id'], 1)) {
+                $added[] = $sku_map[$normalized]['sku'];
+            } else {
+                $not_found[] = $sku;
+            }
         } else {
             $not_found[] = $sku;
         }
