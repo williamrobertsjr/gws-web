@@ -46,7 +46,13 @@ document.addEventListener("DOMContentLoaded", () => {
   // answered with a security challenge instead of WordPress.
   function reportFailure(info) {
     try {
-      const body = new URLSearchParams({ action: "gws_log_client_error", ...info });
+      // Plain text only: a challenge/error page snippet contains "<html>", which
+      // Wordfence blocks as XSS in a POST body (403), losing the report itself.
+      const clean = {};
+      Object.entries(info).forEach(([k, v]) => {
+        clean[k] = String(v).replace(/[<>]/g, " ");
+      });
+      const body = new URLSearchParams({ action: "gws_log_client_error", ...clean });
       if (navigator.sendBeacon) {
         navigator.sendBeacon(AJAX_URL, body);
       } else {
